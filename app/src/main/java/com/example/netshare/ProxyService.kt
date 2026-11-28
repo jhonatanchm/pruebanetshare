@@ -1,9 +1,13 @@
 package com.example.netshare
 
+import android.annotation.SuppressLint
 import android.app.*
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import java.io.*
 import java.net.*
@@ -18,10 +22,13 @@ class ProxyService : Service() {
         val running = AtomicBoolean(false)
         val bytes = AtomicLong(0)
         @Volatile var wifiMode = false
+        @Volatile var groupInfo = ""
     }
 
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool()
+    private var p2p: WifiP2pManager? = null
+    private var chan: WifiP2pManager.Channel? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -41,9 +48,46 @@ class ProxyService : Service() {
         wifiMode = i?.getBooleanExtra("wifi", false) ?: false
         if (!running.getAndSet(true)) {
             bytes.set(0)
+            groupInfo = ""
             pool.execute { listen() }
+            if (wifiMode) startGroup()
         }
         return START_NOT_STICKY
+    }
+
+    // Crea una red WiFi Direct propia (el teléfono hace de punto de acceso local).
+    @SuppressLint("MissingPermission")
+    private fun startGroup() {
+        groupInfo = "Creando red WiFi Direct..."
+        val m = getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        if (m == null) { groupInfo = "Este teléfono no admite WiFi Direct."; return }
+        val ch = m.initialize(this, mainLooper, null)
+        p2p = m
+        chan = ch
+        val create = object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { readGroup(m, ch, 8) }
+            override fun onFailure(reason: Int) {
+                groupInfo = "No se pudo crear la red (código $reason). Activa WiFi y ubicación y concede los permisos."
+            }
+        }
+        m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { m.createGroup(ch, create) }
+            override fun onFailure(reason: Int) { m.createGroup(ch, create) }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readGroup(m: WifiP2pManager, ch: WifiP2pManager.Channel, tries: Int) {
+        m.requestGroupInfo(ch) { g ->
+            val pass = g?.passphrase
+            if (pass != null) {
+                groupInfo = "Red: ${g.networkName}\nContraseña: $pass"
+            } else if (tries > 0) {
+                Handler(mainLooper).postDelayed({ readGroup(m, ch, tries - 1) }, 1000)
+            } else {
+                groupInfo = "Red creada. Búscala en el WiFi de la PC: empieza por DIRECT-"
+            }
+        }
     }
 
     private fun listen() {
@@ -126,6 +170,8 @@ class ProxyService : Service() {
 
     override fun onDestroy() {
         running.set(false)
+        try { chan?.let { p2p?.removeGroup(it, null) } } catch (_: Exception) {}
+        groupInfo = ""
         server?.let { quiet(it) }
         pool.shutdownNow()
         super.onDestroy()
