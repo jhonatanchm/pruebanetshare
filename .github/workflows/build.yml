@@ -1,7 +1,7 @@
-name: Build APK
+name: Build
 on: [push, workflow_dispatch]
 jobs:
-  build:
+  android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,3 +14,14 @@ jobs:
         with:
           name: NetShare-debug
           path: app/build/outputs/apk/debug/*.apk
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet build desktop/NetShare.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetShare-PC
+          path: desktop/bin/Release/net48/NetShare.exe
